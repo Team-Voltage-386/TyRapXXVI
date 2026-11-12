@@ -16,6 +16,7 @@ import edu.wpi.first.math.geometry.Translation2d;
 import edu.wpi.first.math.geometry.Twist2d;
 import edu.wpi.first.math.kinematics.ChassisSpeeds;
 import edu.wpi.first.math.kinematics.SwerveDriveKinematics;
+import edu.wpi.first.math.kinematics.SwerveDriveOdometry;
 import edu.wpi.first.math.kinematics.SwerveModulePosition;
 import edu.wpi.first.math.kinematics.SwerveModuleState;
 import edu.wpi.first.math.numbers.N1;
@@ -31,12 +32,19 @@ import edu.wpi.first.wpilibj2.command.SubsystemBase;
 import edu.wpi.first.wpilibj2.command.sysid.SysIdRoutine;
 import frc.robot.Constants.Mode;
 import frc.robot.constants.jr.DriveConstants;
+import frc.robot.constants.jr.VisionConstants;
+import frc.robot.subsystems.vision.fusion.CameraFrame;
+import frc.robot.subsystems.vision.fusion.FusionResult;
+import frc.robot.subsystems.vision.fusion.FusionSink;
+import frc.robot.subsystems.vision.fusion.TagFusionEstimator;
+import java.util.Collection;
+import java.util.List;
 import java.util.concurrent.locks.Lock;
 import java.util.concurrent.locks.ReentrantLock;
 import org.littletonrobotics.junction.AutoLogOutput;
 import org.littletonrobotics.junction.Logger;
 
-public class Drive extends SubsystemBase {
+public class Drive extends SubsystemBase implements FusionSink {
 
   static final Lock odometryLock = new ReentrantLock();
   private final Field2d m_field = new Field2d();
@@ -57,6 +65,13 @@ public class Drive extends SubsystemBase {
         new SwerveModulePosition()
       };
   private final SwerveDrivePoseEstimator poseEstimator;
+
+  // Corner-level vision fusion. Wheel odometry with no vision correction feeds the fused
+  // estimator, which does its own correcting. Both estimators always run so that they can be
+  // compared in a log; useFusedPose picks the one the robot drives on.
+  private final SwerveDriveOdometry rawOdometry;
+  private final TagFusionEstimator fusedEstimator;
+  private boolean useFusedPose = VisionConstants.useFusedPose;
   protected boolean isFieldRelative = true;
   protected double driveMultiplier = 0.5;
 
@@ -76,6 +91,12 @@ public class Drive extends SubsystemBase {
     poseEstimator =
         new SwerveDrivePoseEstimator(
             kinematics, rawGyroRotation, lastModulePositions, new Pose2d());
+    rawOdometry = new SwerveDriveOdometry(kinematics, rawGyroRotation, lastModulePositions);
+    fusedEstimator =
+        new TagFusionEstimator(
+            VisionConstants.aprilTagLayout,
+            VisionConstants.cameraConfigs.length,
+            VisionConstants.fusionConfig);
     SmartDashboard.putData("Field", m_field);
 
     // Usage reporting for swerve template
@@ -172,8 +193,23 @@ public class Drive extends SubsystemBase {
 
       // Apply update
       poseEstimator.updateWithTime(sampleTimestamps[i], rawGyroRotation, modulePositions);
+      fusedEstimator.addOdometry(
+          sampleTimestamps[i], rawOdometry.update(rawGyroRotation, modulePositions));
     }
-    m_field.setRobotPose(poseEstimator.getEstimatedPosition());
+    m_field.setRobotPose(getPose());
+    Logger.recordOutput("Odometry/LegacyPose", poseEstimator.getEstimatedPosition());
+    Logger.recordOutput("Odometry/FusedPose", fusedEstimator.getPose());
+    Logger.recordOutput("Odometry/WheelsOnly", rawOdometry.getPoseMeters());
+    for (int i = 0; i < VisionConstants.cameraConfigs.length; i++) {
+      double[] correction = fusedEstimator.getMountCorrection(i);
+      Logger.recordOutput(
+          "Vision/Fusion/MountCorrectionDeg/" + VisionConstants.cameraConfigs[i].cameraName,
+          new double[] {
+            Math.toDegrees(correction[0]),
+            Math.toDegrees(correction[1]),
+            Math.toDegrees(correction[2])
+          });
+    }
 
     // Update gyro alert
     gyroDisconnectedAlert.set(!gyroInputs.connected && frc.robot.Constants.currentMode != Mode.SIM);
@@ -311,7 +347,26 @@ public class Drive extends SubsystemBase {
   /** Returns the current odometry pose. */
   @AutoLogOutput(key = "Odometry/Robot")
   public Pose2d getPose() {
-    return poseEstimator.getEstimatedPosition();
+    return useFusedPose ? fusedEstimator.getPose() : poseEstimator.getEstimatedPosition();
+  }
+
+  /** Chooses which estimator the robot drives on: corner-level fusion, or the legacy one. */
+  public void setUseFusedPose(boolean useFused) {
+    useFusedPose = useFused;
+  }
+
+  public boolean isUsingFusedPose() {
+    return useFusedPose;
+  }
+
+  /** The corner-level estimator, for calibration and diagnostics. */
+  public TagFusionEstimator getFusedEstimator() {
+    return fusedEstimator;
+  }
+
+  /** Wheel-and-gyro odometry with no vision correction; its origin is arbitrary. */
+  public Pose2d getWheelOdometryPose() {
+    return rawOdometry.getPoseMeters();
   }
 
   /** Returns the current odometry rotation. */
@@ -322,15 +377,47 @@ public class Drive extends SubsystemBase {
   /** Resets the current odometry pose. */
   public void setPose(Pose2d pose) {
     poseEstimator.resetPosition(rawGyroRotation, getModulePositions(), pose);
+    fusedEstimator.resetPose(pose);
   }
 
-  /** Adds a new timestamped vision measurement. */
+  /**
+   * Adds a timestamped pose measurement from an external source (such as the simulator's ground
+   * truth) to both estimators.
+   */
   public void addVisionMeasurement(
       Pose2d visionRobotPoseMeters,
       double timestampSeconds,
       Matrix<N3, N1> visionMeasurementStdDevs) {
     poseEstimator.addVisionMeasurement(
         visionRobotPoseMeters, timestampSeconds, visionMeasurementStdDevs);
+    fusedEstimator.addPoseMeasurement(
+        visionRobotPoseMeters,
+        timestampSeconds,
+        visionMeasurementStdDevs.get(0, 0),
+        visionMeasurementStdDevs.get(1, 0),
+        visionMeasurementStdDevs.get(2, 0));
+  }
+
+  /**
+   * Adds one camera's own pose estimate to the legacy estimator only. The fused estimator works
+   * from the same frame's raw corners instead, via {@link #addVisionFrames}.
+   */
+  public void addLegacyVisionMeasurement(
+      Pose2d visionRobotPoseMeters,
+      double timestampSeconds,
+      Matrix<N3, N1> visionMeasurementStdDevs) {
+    poseEstimator.addVisionMeasurement(
+        visionRobotPoseMeters, timestampSeconds, visionMeasurementStdDevs);
+  }
+
+  @Override
+  public FusionResult addVisionFrames(List<CameraFrame> frames) {
+    return fusedEstimator.update(frames);
+  }
+
+  @Override
+  public void setPriorityTags(Collection<Integer> tagIds) {
+    fusedEstimator.setPriorityTags(tagIds);
   }
 
   /** Returns the maximum linear speed in meters per sec. */

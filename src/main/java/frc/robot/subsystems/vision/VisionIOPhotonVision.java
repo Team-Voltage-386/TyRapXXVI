@@ -7,6 +7,7 @@ import edu.wpi.first.math.geometry.Transform3d;
 import edu.wpi.first.wpilibj.DriverStation;
 import edu.wpi.first.wpilibj.DriverStation.Alliance;
 import frc.robot.constants.jr.VisionConstants;
+import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedList;
 import java.util.List;
@@ -36,7 +37,10 @@ public class VisionIOPhotonVision implements VisionIO {
   }
 
   protected final PhotonCamera camera;
-  protected final Transform3d robotToCamera;
+
+  /** The camera's configuration. Its mount is read every loop, so a calibration takes effect live. */
+  protected final CameraConfig config;
+
   public static final int[] blueHubTags = {18, 19, 20, 21, 24, 25, 26, 27};
   public static final int[] redHubTags = {2, 3, 4, 5, 8, 9, 10, 11};
   public static int[] hubTags = redHubTags;
@@ -61,17 +65,41 @@ public class VisionIOPhotonVision implements VisionIO {
    */
   public VisionIOPhotonVision(CameraConfig conf) {
     camera = new PhotonCamera(conf.cameraName);
-    this.robotToCamera = conf.robotToCamera;
+    this.config = conf;
   }
 
   @Override
   public void updateInputs(VisionIOInputs inputs) {
     inputs.connected = camera.isConnected();
+    Transform3d robotToCamera = config.robotToCamera;
+    inputs.robotToCamera = robotToCamera;
+    camera.getCameraMatrix().ifPresent(m -> inputs.cameraMatrix = m.getData());
+    camera.getDistCoeffs().ifPresent(d -> inputs.distCoeffs = d.getData());
 
     // Read new camera observations
     Set<Short> tagIds = new HashSet<>();
     List<PoseObservation> poseObservations = new LinkedList<>();
+    List<TagObservation> tagObservations = new ArrayList<>();
     for (var result : camera.getAllUnreadResults()) {
+      // Raw corners of every tag, for corner-level fusion
+      for (var target : result.getTargets()) {
+        var corners = target.getDetectedCorners();
+        if (target.getFiducialId() >= 0 && corners != null && corners.size() == 4) {
+          tagObservations.add(
+              new TagObservation(
+                  result.getTimestampSeconds(),
+                  target.getFiducialId(),
+                  corners.get(0).x,
+                  corners.get(0).y,
+                  corners.get(1).x,
+                  corners.get(1).y,
+                  corners.get(2).x,
+                  corners.get(2).y,
+                  corners.get(3).x,
+                  corners.get(3).y));
+        }
+      }
+
       // Update latest target observation
       List<PhotonTrackedTarget> targets = result.getTargets();
       for (var target : targets) {
@@ -165,6 +193,8 @@ public class VisionIOPhotonVision implements VisionIO {
         }
       }
     }
+
+    inputs.tagObservations = tagObservations.toArray(new TagObservation[0]);
 
     // Save pose observations to inputs object
     inputs.poseObservations = new PoseObservation[poseObservations.size()];

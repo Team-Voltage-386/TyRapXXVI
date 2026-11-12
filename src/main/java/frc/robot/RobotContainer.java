@@ -11,8 +11,10 @@ import edu.wpi.first.wpilibj.DriverStation;
 import edu.wpi.first.wpilibj.DriverStation.Alliance;
 import edu.wpi.first.wpilibj.GenericHID;
 import edu.wpi.first.wpilibj.XboxController;
+import edu.wpi.first.wpilibj.smartdashboard.SmartDashboard;
 import edu.wpi.first.wpilibj2.command.*;
 import edu.wpi.first.wpilibj2.command.button.CommandXboxController;
+import frc.robot.commands.CalibrateCameras;
 import frc.robot.commands.DeployIntake;
 import frc.robot.commands.DriveCommands;
 import frc.robot.commands.HubActivity;
@@ -38,6 +40,7 @@ import frc.robot.subsystems.turret.TurretIOSparkMax2;
 import frc.robot.subsystems.vision.Vision;
 import frc.robot.subsystems.vision.VisionIONull;
 import frc.robot.subsystems.vision.VisionIOPhotonVision;
+import frc.robot.subsystems.vision.VisionIOPhotonVisionSim;
 import frc.robot.util.AutoWrapper;
 import frc.robot.util.TuningUtil;
 import java.io.IOException;
@@ -142,7 +145,8 @@ public class RobotContainer {
 
         vis =
             new Vision(
-                drive::addVisionMeasurement,
+                drive::addLegacyVisionMeasurement,
+                drive,
                 Stream.of(VisionConstants.cameraConfigs)
                     .map(VisionIOPhotonVision::new)
                     .toArray(VisionIOPhotonVision[]::new));
@@ -165,13 +169,27 @@ public class RobotContainer {
                 new ModuleIOSim(mods[1]),
                 new ModuleIOSim(mods[2]),
                 new ModuleIOSim(mods[3]));
-        // disable vision simulation for performance reasons
-        vis =
-            new Vision(
-                drive::addVisionMeasurement,
-                new VisionIONull(
-                    VisionConstants.cameraConfigs[0], driveSim::getSimulatedDriveTrainPose));
-        ;
+        if (SimContainer.VISION_SIM) {
+          // Simulated cameras, mounted and aimed slightly wrong, on a slightly wrong field. The
+          // robot localizes from them as the real one does.
+          vis =
+              new Vision(
+                  drive::addLegacyVisionMeasurement,
+                  drive,
+                  Stream.of(VisionConstants.cameraConfigs)
+                      .map(
+                          conf ->
+                              new VisionIOPhotonVisionSim(
+                                  conf, driveSim::getSimulatedDriveTrainPose))
+                      .toArray(VisionIOPhotonVisionSim[]::new));
+        } else {
+          // No cameras; SimContainer hands the robot its true pose instead.
+          vis =
+              new Vision(
+                  drive::addVisionMeasurement,
+                  new VisionIONull(
+                      VisionConstants.cameraConfigs[0], driveSim::getSimulatedDriveTrainPose));
+        }
         spindexer = new SpindexerSubsystem();
 
         flywheel = new Flywheel(new FlywheelIOSim());
@@ -219,6 +237,9 @@ public class RobotContainer {
     // Set up auto routines
     autoChooser = new LoggedDashboardChooser<>("Auto Choices");
     autoChooser.addDefaultOption("Nothing", Commands.none());
+
+    // Camera calibration routine, started from the dashboard. See docs/vision-fusion.md.
+    SmartDashboard.putData("Calibrate Cameras", new CalibrateCameras(drive, vis));
 
     // Configure the button bindings
     configureButtonBindings();

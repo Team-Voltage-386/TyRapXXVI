@@ -139,8 +139,31 @@ tasks.register('replayWatch', JavaExec) {
 }
 
 test {
-    useJUnitPlatform()
+    useJUnitPlatform {
+        excludeTags 'benchmark'
+    }
     systemProperty 'junit.jupiter.extensions.autodetection.enabled', 'true'
+}
+
+// Monte Carlo comparison of the legacy and fused vision pipelines on simulated robots with
+// imperfect cameras and fields. Takes a few minutes and rewrites docs/vision-fusion/.
+//
+//   ./gradlew visionBenchmark                 (12 simulated robots per scenario)
+//   ./gradlew visionBenchmark -PvisionSeeds=4 (quicker, noisier)
+//
+tasks.register('visionBenchmark', Test) {
+    description = 'Compares the legacy and fused vision pipelines in simulation.'
+    group = 'verification'
+    testClassesDirs = sourceSets.test.output.classesDirs
+    classpath = sourceSets.test.runtimeClasspath
+    useJUnitPlatform {
+        includeTags 'benchmark'
+    }
+    systemProperty 'visionBenchmark.seeds', project.findProperty('visionSeeds') ?: '12'
+    systemProperty 'visionBenchmark.debug', project.hasProperty('visionDebug')
+    testLogging.showStandardStreams = true
+    outputs.upToDateWhen { false }
+    maxHeapSize = '2g'
 }
 
 // Simulation configuration (e.g. environment variables).
@@ -232,6 +255,14 @@ wpi.sim.addWebsocketsServer().defaultEnabled = useBridge
 // task type, not a JavaExec, so it has no systemProperty method.
 wpi.sim.envVar('SPARKY_BRIDGE', useBridge ? '1' : '0')
 
+// -PvisionSim: simulate the AprilTag cameras, with mounting and field errors, and make the robot
+// localize from them. Without it the simulated robot is simply told its true pose, which is
+// what the bridge's fuzzing runs want and costs nothing.
+//
+//   ./gradlew simulateJava -PvisionSim
+//
+wpi.sim.envVar('VISION_SIM', project.hasProperty('visionSim') ? '1' : '0')
+
 // Setting up my Jar File. In this case, adding all libraries into the main jar ('fat jar')
 // in order to make them all available at runtime. Also adding the manifest so WPILib
 // knows where to look for our Robot Class.
@@ -261,6 +292,7 @@ javadoc {
 deployArtifact.jarTask = jar
 wpi.java.configureExecutableTasks(jar)
 wpi.java.configureTestTasks(test)
+wpi.java.configureTestTasks(tasks.named('visionBenchmark').get())
 
 // Configure string concat to always inline compile
 tasks.withType(JavaCompile).configureEach {

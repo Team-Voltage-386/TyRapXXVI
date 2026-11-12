@@ -20,6 +20,12 @@ import org.littletonrobotics.junction.Logger;
 
 public class SimContainer {
 
+  /**
+   * True when the AprilTag cameras are simulated (gradlew simulateJava -PvisionSim) and the robot
+   * localizes from them; false when the simulated robot is handed its true pose.
+   */
+  public static final boolean VISION_SIM = "1".equals(System.getenv("VISION_SIM"));
+
   @Getter protected final SwerveDriveSimulation driveSim;
 
   private static final DriveTrainSimulationConfig driveTrainSimulationConfig =
@@ -88,10 +94,14 @@ public class SimContainer {
     Logger.recordOutput(
         "FieldSimulation/Fuel", SimulatedArena.getInstance().getGamePiecesArrayByType("Fuel"));
 
-    visionConsumer.accept(
-        driveSim.getSimulatedDriveTrainPose(),
-        Timer.getTimestamp(),
-        VecBuilder.fill(0.0, 0.0, 0.0));
+    // With simulated cameras the robot has to work out where it is, as the real one does.
+    // Otherwise it is simply told.
+    if (!VISION_SIM) {
+      visionConsumer.accept(
+          driveSim.getSimulatedDriveTrainPose(),
+          Timer.getTimestamp(),
+          VecBuilder.fill(0.0, 0.0, 0.0));
+    }
   }
 
   @FunctionalInterface

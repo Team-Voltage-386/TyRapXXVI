@@ -14,17 +14,26 @@ import edu.wpi.first.wpilibj2.command.InstantCommand;
 import edu.wpi.first.wpilibj2.command.SubsystemBase;
 import frc.robot.constants.jr.VisionConstants;
 import frc.robot.subsystems.vision.VisionIO.PoseObservationType;
+import frc.robot.subsystems.vision.fusion.CameraFrame;
+import frc.robot.subsystems.vision.fusion.CameraIntrinsics;
+import frc.robot.subsystems.vision.fusion.FusionResult;
+import frc.robot.subsystems.vision.fusion.FusionSink;
 import frc.robot.util.TuningUtil;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.LinkedList;
 import java.util.List;
+import java.util.function.Consumer;
 import org.littletonrobotics.junction.Logger;
 
 public class Vision extends SubsystemBase {
 
   private final VisionConsumer consumer;
+  private final FusionSink fusionSink;
   private final VisionIO[] io;
   private final VisionIOInputsAutoLogged[] inputs;
   private final Alert[] disconnectedAlerts;
+  private final Alert[] uncalibratedAlerts;
   protected int timeSinceValid = 0;
   protected double xDistanceMeters = 0.0;
   protected double yDistanceMeters = 0.0;
@@ -35,8 +44,39 @@ public class Vision extends SubsystemBase {
   TuningUtil lineStdDev = new TuningUtil("Tuning/Vision/linearStdDev", 0.2);
   TuningUtil angleStdDev = new TuningUtil("Tuning/Vision/angularStdDev", 0.3);
 
+  private Consumer<List<CameraFrame>> frameListener;
+
+  /**
+   * Registers something that wants to see every raw camera frame (the calibration routine); null
+   * to remove it.
+   */
+  public void setFrameListener(Consumer<List<CameraFrame>> listener) {
+    frameListener = listener;
+  }
+
+  private double legacyStdDevScale = 1.0;
+
+  /**
+   * Multiplies every standard deviation the legacy pipeline reports: above 1 trusts the cameras
+   * less, below 1 more. Exists so the two ends of that trade-off can be compared side by side.
+   */
+  public void setLegacyStdDevScale(double scale) {
+    legacyStdDevScale = scale;
+  }
+
+  /** Legacy pipeline only: each camera's own pose estimate is handed to the consumer. */
   public Vision(VisionConsumer consumer, VisionIO... io) {
+    this(consumer, null, io);
+  }
+
+  /**
+   * @param consumer receives each camera's own pose estimate (the legacy pipeline)
+   * @param fusionSink receives the raw tag corners from all cameras for joint fusion; may be null
+   * @param io one per camera
+   */
+  public Vision(VisionConsumer consumer, FusionSink fusionSink, VisionIO... io) {
     this.consumer = consumer;
+    this.fusionSink = fusionSink;
     this.io = io;
 
     // Initialize inputs
@@ -47,7 +87,14 @@ public class Vision extends SubsystemBase {
 
     // Initialize disconnected alerts
     this.disconnectedAlerts = new Alert[io.length];
+    this.uncalibratedAlerts = new Alert[io.length];
     for (int i = 0; i < inputs.length; i++) {
+      uncalibratedAlerts[i] =
+          new Alert(
+              "Vision camera "
+                  + i
+                  + " reports no lens calibration; corner-level fusion is ignoring it.",
+              AlertType.kWarning);
       disconnectedAlerts[i] =
           new Alert("Vision camera " + i + " is disconnected.", AlertType.kWarning);
     }
@@ -131,8 +178,8 @@ public class Vision extends SubsystemBase {
         // Calculate standard deviations
         double stdDevFactor =
             Math.pow(observation.averageTagDistance(), 2.0) / observation.tagCount();
-        double linearStdDev = lineStdDev.getValue() * stdDevFactor;
-        double angularStdDev = angleStdDev.getValue() * stdDevFactor;
+        double linearStdDev = lineStdDev.getValue() * stdDevFactor * legacyStdDevScale;
+        double angularStdDev = angleStdDev.getValue() * stdDevFactor * legacyStdDevScale;
         if (observation.type() == PoseObservationType.MEGATAG_2) {
           linearStdDev *= VisionConstants.linearStdDevMegatag2Factor;
           angularStdDev *= VisionConstants.angularStdDevMegatag2Factor;
@@ -179,6 +226,8 @@ public class Vision extends SubsystemBase {
         "Vision/Summary/RobotPosesRejected",
         allRobotPosesRejected.toArray(new Pose3d[allRobotPosesRejected.size()]));
 
+    fuseRawObservations();
+
     if (allTagPoses.size() == 0) {
       timeSinceValid++;
     } else {
@@ -199,16 +248,109 @@ public class Vision extends SubsystemBase {
     }
   }
 
+  /**
+   * Corner-level fusion: regroups the logged tag observations into frames and hands all cameras'
+   * frames to the estimator together.
+   */
+  private void fuseRawObservations() {
+    if (fusionSink == null && frameListener == null) {
+      return;
+    }
+    List<CameraFrame> frames = new ArrayList<>();
+    for (int cameraIndex = 0; cameraIndex < io.length; cameraIndex++) {
+      var in = inputs[cameraIndex];
+      CameraIntrinsics intrinsics = CameraIntrinsics.fromArrays(in.cameraMatrix, in.distCoeffs);
+      // A camera that sees tags but reports no calibration cannot be fused: without its lens
+      // model, corner pixels mean nothing. Say so loudly; the legacy pipeline is unaffected.
+      uncalibratedAlerts[cameraIndex].set(intrinsics == null && in.tagObservations.length > 0);
+      if (intrinsics == null || in.tagObservations.length == 0) {
+        continue;
+      }
+      // Observations arrive in time order, so tags from one frame are adjacent.
+      int start = 0;
+      while (start < in.tagObservations.length) {
+        double timestamp = in.tagObservations[start].timestamp();
+        List<CameraFrame.Tag> tags = new ArrayList<>();
+        int end = start;
+        while (end < in.tagObservations.length
+            && in.tagObservations[end].timestamp() == timestamp) {
+          var o = in.tagObservations[end++];
+          tags.add(
+              new CameraFrame.Tag(
+                  o.tagId(),
+                  new double[] {o.x0(), o.y0(), o.x1(), o.y1(), o.x2(), o.y2(), o.x3(), o.y3()}));
+        }
+        // The coprocessor's own estimate for this frame is only a starting point for the solve
+        // when the robot does not yet know where it is.
+        Pose2d seed = null;
+        for (var observation : in.poseObservations) {
+          if (observation.timestamp() == timestamp) {
+            seed = observation.pose().toPose2d();
+          }
+        }
+        frames.add(
+            new CameraFrame(cameraIndex, timestamp, in.robotToCamera, intrinsics, tags, seed));
+        start = end;
+      }
+    }
+    if (frameListener != null) {
+      frameListener.accept(frames);
+    }
+    FusionResult result = fusionSink == null ? null : fusionSink.addVisionFrames(frames);
+    if (result != null) {
+      Logger.recordOutput("Vision/Fusion/Status", result.status().toString());
+      Logger.recordOutput("Vision/Fusion/TagCount", result.tagCount());
+      Logger.recordOutput("Vision/Fusion/CameraCount", result.cameraCount());
+      Logger.recordOutput("Vision/Fusion/Chi2PerDof", result.chi2PerDof());
+      Logger.recordOutput("Vision/Fusion/ReprojectionRmsPx", result.reprojectionRmsPx());
+      Logger.recordOutput("Vision/Fusion/PositionSigmaMeters", result.positionSigmaMeters());
+      Logger.recordOutput(
+          "Vision/Fusion/HeadingSigmaDeg", Math.toDegrees(result.headingSigmaRad()));
+    }
+  }
+
+  /**
+   * Positions the robot relative to the given tags while they are in view (fused pipeline only).
+   * Use this while driving up to whatever the tags are mounted on; clear it afterwards.
+   */
+  public void setPriorityTags(int... tagIds) {
+    if (fusionSink != null) {
+      fusionSink.setPriorityTags(Arrays.stream(tagIds).boxed().toList());
+    }
+  }
+
+  public void clearPriorityTags() {
+    setPriorityTags();
+  }
+
+  /** Command form of {@link #setPriorityTags}. */
+  public Command prioritizeTags(int... tagIds) {
+    return new InstantCommand(() -> setPriorityTags(tagIds));
+  }
+
+  public Command clearPriorityTagsCommand() {
+    return new InstantCommand(this::clearPriorityTags);
+  }
+
+  private void setPreferHub(boolean prefer) {
+    preferHub = prefer;
+    if (prefer) {
+      setPriorityTags(VisionIOPhotonVision.hubTags);
+    } else {
+      clearPriorityTags();
+    }
+  }
+
   public Command preferHubTagsOn() {
-    return new InstantCommand(() -> preferHub = true);
+    return new InstantCommand(() -> setPreferHub(true));
   }
 
   public Command preferHubTagsOff() {
-    return new InstantCommand(() -> preferHub = false);
+    return new InstantCommand(() -> setPreferHub(false));
   }
 
   public Command toggleHubTags() {
-    return new InstantCommand(() -> preferHub = !preferHub);
+    return new InstantCommand(() -> setPreferHub(!preferHub));
   }
 
   public int getTimeSinceValid() {

@@ -6,6 +6,7 @@ import edu.wpi.first.math.geometry.Rotation3d;
 import edu.wpi.first.math.geometry.Transform3d;
 import edu.wpi.first.math.util.Units;
 import frc.robot.subsystems.vision.VisionIOPhotonVision.CameraConfig;
+import frc.robot.subsystems.vision.fusion.FusionConfig;
 
 public final class VisionConstants {
 
@@ -14,6 +15,21 @@ public final class VisionConstants {
 
   public static final AprilTagFieldLayout aprilTagLayout =
       AprilTagFieldLayout.loadField(AprilTagFields.kDefaultField);
+
+  /**
+   * Which pose estimate the robot drives on. True: corner-level fusion of all cameras (see
+   * docs/vision-fusion.md). False: the legacy pipeline, each camera's own pose fed to the WPILib
+   * estimator. Both always run and are logged (Odometry/FusedPose, Odometry/LegacyPose).
+   */
+  public static final boolean useFusedPose = true;
+
+  /**
+   * Noise model for the fused estimator. Every field is a physical quantity; see {@link
+   * FusionConfig}. The two worth revisiting per robot and per field are mountSigmaRad (lower it to
+   * about 0.3 degrees once the cameras have been calibrated) and tagSigmaMeters (raise it to 0.03
+   * or more on a hand-built practice field).
+   */
+  public static final FusionConfig fusionConfig = new FusionConfig();
 
   public static final double maxAmbiguity;
 
