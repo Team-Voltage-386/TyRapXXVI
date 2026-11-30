@@ -3,13 +3,13 @@
   "waypoints": [
     {
       "anchor": {
-        "x": 0.7278054567022547,
-        "y": 6.0
+        "x": 0.5497023809523818,
+        "y": 5.85979761904762
       },
       "prevControl": null,
       "nextControl": {
-        "x": 1.134071399348567,
-        "y": 5.66382950218873
+        "x": 0.9559683235986941,
+        "y": 5.52362712123635
       },
       "isLocked": false,
       "linkedName": "BlueDepot"
@@ -48,7 +48,7 @@
   "folder": null,
   "idealStartingState": {
     "velocity": 0,
-    "rotation": 180.0
+    "rotation": -1.432096184164832
   },
   "useDefaultConstraints": false
 }
