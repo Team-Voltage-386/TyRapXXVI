@@ -44,6 +44,28 @@ configurations {
 
 def ROBOT_MAIN_CLASS = "frc.robot.Main"
 
+// Keep the copyable package independent of the rest of this robot's sources and class files.
+def fusionPath = "java/frc/robot/visionfusion"
+def compileVisionFusion = tasks.register("compileVisionFusion", JavaCompile) {
+    source = fileTree("src/main/${fusionPath}") { include "**/*.java" }
+    classpath = configurations.compileClasspath
+    options.annotationProcessorPath = configurations.annotationProcessor
+    destinationDirectory = layout.buildDirectory.dir("visionfusion/classes")
+    options.generatedSourceOutputDirectory = layout.buildDirectory.dir("visionfusion/generated")
+}
+
+tasks.register("exportVisionFusion", Zip) {
+    group = "distribution"
+    description = "Compile vision fusion in isolation and package sources, setup guide and tests."
+    dependsOn compileVisionFusion
+    archiveFileName = "visionfusion.zip"
+    destinationDirectory = layout.buildDirectory.dir("distributions")
+    from("src") {
+        into "src"
+        include "main/${fusionPath}/**/*.java", "main/${fusionPath}/README.md", "test/${fusionPath}/**/*.java"
+    }
+}
+
 // Define my targets (RoboRIO) and artifacts (deployable files)
 // This is added by GradleRIO's backing project DeployUtils.
 deploy {
