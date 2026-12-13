@@ -1,4 +1,4 @@
-package frc.robot.subsystems.vision.fusion;
+package frc.robot.visionfusion;
 
 /**
  * Pinhole intrinsics plus OpenCV distortion coefficients (k1, k2, p1, p2, k3, k4, k5, k6; trailing

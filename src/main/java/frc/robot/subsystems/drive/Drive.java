@@ -16,7 +16,6 @@ import edu.wpi.first.math.geometry.Translation2d;
 import edu.wpi.first.math.geometry.Twist2d;
 import edu.wpi.first.math.kinematics.ChassisSpeeds;
 import edu.wpi.first.math.kinematics.SwerveDriveKinematics;
-import edu.wpi.first.math.kinematics.SwerveDriveOdometry;
 import edu.wpi.first.math.kinematics.SwerveModulePosition;
 import edu.wpi.first.math.kinematics.SwerveModuleState;
 import edu.wpi.first.math.numbers.N1;
@@ -33,18 +32,13 @@ import edu.wpi.first.wpilibj2.command.sysid.SysIdRoutine;
 import frc.robot.Constants.Mode;
 import frc.robot.constants.jr.DriveConstants;
 import frc.robot.constants.jr.VisionConstants;
-import frc.robot.subsystems.vision.fusion.CameraFrame;
-import frc.robot.subsystems.vision.fusion.FusionResult;
-import frc.robot.subsystems.vision.fusion.FusionSink;
-import frc.robot.subsystems.vision.fusion.TagFusionEstimator;
-import java.util.Collection;
-import java.util.List;
+import frc.robot.visionfusion.VisionFusion;
 import java.util.concurrent.locks.Lock;
 import java.util.concurrent.locks.ReentrantLock;
 import org.littletonrobotics.junction.AutoLogOutput;
 import org.littletonrobotics.junction.Logger;
 
-public class Drive extends SubsystemBase implements FusionSink {
+public class Drive extends SubsystemBase {
 
   static final Lock odometryLock = new ReentrantLock();
   private final Field2d m_field = new Field2d();
@@ -69,8 +63,7 @@ public class Drive extends SubsystemBase implements FusionSink {
   // Corner-level vision fusion. Wheel odometry with no vision correction feeds the fused
   // estimator, which does its own correcting. Both estimators always run so that they can be
   // compared in a log; useFusedPose picks the one the robot drives on.
-  private final SwerveDriveOdometry rawOdometry;
-  private final TagFusionEstimator fusedEstimator;
+  private final VisionFusion fusion;
   private boolean useFusedPose = VisionConstants.useFusedPose;
   protected boolean isFieldRelative = true;
   protected double driveMultiplier = 0.5;
@@ -91,12 +84,14 @@ public class Drive extends SubsystemBase implements FusionSink {
     poseEstimator =
         new SwerveDrivePoseEstimator(
             kinematics, rawGyroRotation, lastModulePositions, new Pose2d());
-    rawOdometry = new SwerveDriveOdometry(kinematics, rawGyroRotation, lastModulePositions);
-    fusedEstimator =
-        new TagFusionEstimator(
+    fusion =
+        new VisionFusion(
+            kinematics,
+            rawGyroRotation,
+            lastModulePositions,
             VisionConstants.aprilTagLayout,
-            VisionConstants.cameraConfigs.length,
-            VisionConstants.fusionConfig);
+            VisionConstants.fusionConfig,
+            VisionConstants.cameraConfigs);
     SmartDashboard.putData("Field", m_field);
 
     // Usage reporting for swerve template
@@ -193,23 +188,11 @@ public class Drive extends SubsystemBase implements FusionSink {
 
       // Apply update
       poseEstimator.updateWithTime(sampleTimestamps[i], rawGyroRotation, modulePositions);
-      fusedEstimator.addOdometry(
-          sampleTimestamps[i], rawOdometry.update(rawGyroRotation, modulePositions));
+      fusion.updateWithTime(sampleTimestamps[i], rawGyroRotation, modulePositions);
     }
     m_field.setRobotPose(getPose());
     Logger.recordOutput("Odometry/LegacyPose", poseEstimator.getEstimatedPosition());
-    Logger.recordOutput("Odometry/FusedPose", fusedEstimator.getPose());
-    Logger.recordOutput("Odometry/WheelsOnly", rawOdometry.getPoseMeters());
-    for (int i = 0; i < VisionConstants.cameraConfigs.length; i++) {
-      double[] correction = fusedEstimator.getMountCorrection(i);
-      Logger.recordOutput(
-          "Vision/Fusion/MountCorrectionDeg/" + VisionConstants.cameraConfigs[i].cameraName,
-          new double[] {
-            Math.toDegrees(correction[0]),
-            Math.toDegrees(correction[1]),
-            Math.toDegrees(correction[2])
-          });
-    }
+    fusion.logOdometry();
 
     // Update gyro alert
     gyroDisconnectedAlert.set(!gyroInputs.connected && frc.robot.Constants.currentMode != Mode.SIM);
@@ -347,7 +330,7 @@ public class Drive extends SubsystemBase implements FusionSink {
   /** Returns the current odometry pose. */
   @AutoLogOutput(key = "Odometry/Robot")
   public Pose2d getPose() {
-    return useFusedPose ? fusedEstimator.getPose() : poseEstimator.getEstimatedPosition();
+    return useFusedPose ? fusion.getPose() : poseEstimator.getEstimatedPosition();
   }
 
   /** Chooses which estimator the robot drives on: corner-level fusion, or the legacy one. */
@@ -360,13 +343,8 @@ public class Drive extends SubsystemBase implements FusionSink {
   }
 
   /** The corner-level estimator, for calibration and diagnostics. */
-  public TagFusionEstimator getFusedEstimator() {
-    return fusedEstimator;
-  }
-
-  /** Wheel-and-gyro odometry with no vision correction; its origin is arbitrary. */
-  public Pose2d getWheelOdometryPose() {
-    return rawOdometry.getPoseMeters();
+  public VisionFusion getFusion() {
+    return fusion;
   }
 
   /** Returns the current odometry rotation. */
@@ -377,7 +355,7 @@ public class Drive extends SubsystemBase implements FusionSink {
   /** Resets the current odometry pose. */
   public void setPose(Pose2d pose) {
     poseEstimator.resetPosition(rawGyroRotation, getModulePositions(), pose);
-    fusedEstimator.resetPose(pose);
+    fusion.resetPose(pose);
   }
 
   /**
@@ -390,17 +368,19 @@ public class Drive extends SubsystemBase implements FusionSink {
       Matrix<N3, N1> visionMeasurementStdDevs) {
     poseEstimator.addVisionMeasurement(
         visionRobotPoseMeters, timestampSeconds, visionMeasurementStdDevs);
-    fusedEstimator.addPoseMeasurement(
-        visionRobotPoseMeters,
-        timestampSeconds,
-        visionMeasurementStdDevs.get(0, 0),
-        visionMeasurementStdDevs.get(1, 0),
-        visionMeasurementStdDevs.get(2, 0));
+    fusion
+        .estimator()
+        .addPoseMeasurement(
+            visionRobotPoseMeters,
+            timestampSeconds,
+            visionMeasurementStdDevs.get(0, 0),
+            visionMeasurementStdDevs.get(1, 0),
+            visionMeasurementStdDevs.get(2, 0));
   }
 
   /**
    * Adds one camera's own pose estimate to the legacy estimator only. The fused estimator works
-   * from the same frame's raw corners instead, via {@link #addVisionFrames}.
+   * from the same frame's raw corners instead, via {@link VisionFusion#addVisionFrames}.
    */
   public void addLegacyVisionMeasurement(
       Pose2d visionRobotPoseMeters,
@@ -408,16 +388,6 @@ public class Drive extends SubsystemBase implements FusionSink {
       Matrix<N3, N1> visionMeasurementStdDevs) {
     poseEstimator.addVisionMeasurement(
         visionRobotPoseMeters, timestampSeconds, visionMeasurementStdDevs);
-  }
-
-  @Override
-  public FusionResult addVisionFrames(List<CameraFrame> frames) {
-    return fusedEstimator.update(frames);
-  }
-
-  @Override
-  public void setPriorityTags(Collection<Integer> tagIds) {
-    fusedEstimator.setPriorityTags(tagIds);
   }
 
   /** Returns the maximum linear speed in meters per sec. */

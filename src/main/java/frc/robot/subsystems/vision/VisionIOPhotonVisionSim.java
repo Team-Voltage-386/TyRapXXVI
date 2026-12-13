@@ -6,6 +6,8 @@ import edu.wpi.first.math.geometry.Rotation2d;
 import edu.wpi.first.math.geometry.Transform3d;
 import edu.wpi.first.wpilibj.Timer;
 import frc.robot.constants.jr.VisionConstants;
+import frc.robot.visionfusion.CameraConfig;
+import frc.robot.visionfusion.TagCameraSim;
 import java.util.Random;
 import java.util.function.Supplier;
 import org.photonvision.simulation.SimCameraProperties;
@@ -54,8 +56,7 @@ public class VisionIOPhotonVisionSim extends VisionIOPhotonVision {
    * @param conf The configuration of the camera, as the robot code believes it to be.
    * @param poseSupplier Supplier for the robot's true pose.
    */
-  public VisionIOPhotonVisionSim(
-      VisionIOPhotonVision.CameraConfig conf, Supplier<Pose2d> poseSupplier) {
+  public VisionIOPhotonVisionSim(CameraConfig conf, Supplier<Pose2d> poseSupplier) {
     super(conf);
     this.poseSupplier = poseSupplier;
 

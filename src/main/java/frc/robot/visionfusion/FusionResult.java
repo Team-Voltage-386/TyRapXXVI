@@ -1,4 +1,4 @@
-package frc.robot.subsystems.vision.fusion;
+package frc.robot.visionfusion;
 
 import edu.wpi.first.math.geometry.Pose2d;
 

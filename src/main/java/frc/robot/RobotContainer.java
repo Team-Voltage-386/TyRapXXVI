@@ -14,7 +14,6 @@ import edu.wpi.first.wpilibj.XboxController;
 import edu.wpi.first.wpilibj.smartdashboard.SmartDashboard;
 import edu.wpi.first.wpilibj2.command.*;
 import edu.wpi.first.wpilibj2.command.button.CommandXboxController;
-import frc.robot.commands.CalibrateCameras;
 import frc.robot.commands.DeployIntake;
 import frc.robot.commands.DriveCommands;
 import frc.robot.commands.HubActivity;
@@ -43,6 +42,7 @@ import frc.robot.subsystems.vision.VisionIOPhotonVision;
 import frc.robot.subsystems.vision.VisionIOPhotonVisionSim;
 import frc.robot.util.AutoWrapper;
 import frc.robot.util.TuningUtil;
+import frc.robot.visionfusion.CalibrateCameras;
 import java.io.IOException;
 import java.util.HashMap;
 import java.util.List;
@@ -146,7 +146,7 @@ public class RobotContainer {
         vis =
             new Vision(
                 drive::addLegacyVisionMeasurement,
-                drive,
+                drive.getFusion(),
                 Stream.of(VisionConstants.cameraConfigs)
                     .map(VisionIOPhotonVision::new)
                     .toArray(VisionIOPhotonVision[]::new));
@@ -175,7 +175,7 @@ public class RobotContainer {
           vis =
               new Vision(
                   drive::addLegacyVisionMeasurement,
-                  drive,
+                  drive.getFusion(),
                   Stream.of(VisionConstants.cameraConfigs)
                       .map(
                           conf ->
@@ -239,7 +239,9 @@ public class RobotContainer {
     autoChooser.addDefaultOption("Nothing", Commands.none());
 
     // Camera calibration routine, started from the dashboard. See docs/vision-fusion.md.
-    SmartDashboard.putData("Calibrate Cameras", new CalibrateCameras(drive, vis));
+    SmartDashboard.putData(
+        "Calibrate Cameras",
+        new CalibrateCameras(drive.getFusion(), drive, drive::runVelocity, drive::stop));
 
     // Configure the button bindings
     configureButtonBindings();

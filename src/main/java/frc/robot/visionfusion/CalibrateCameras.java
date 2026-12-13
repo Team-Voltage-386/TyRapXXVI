@@ -1,4 +1,4 @@
-package frc.robot.commands;
+package frc.robot.visionfusion;
 
 import edu.wpi.first.math.geometry.Pose2d;
 import edu.wpi.first.math.geometry.Transform2d;
@@ -6,21 +6,18 @@ import edu.wpi.first.math.geometry.Transform3d;
 import edu.wpi.first.math.kinematics.ChassisSpeeds;
 import edu.wpi.first.wpilibj.Timer;
 import edu.wpi.first.wpilibj2.command.Command;
-import frc.robot.constants.jr.VisionConstants;
-import frc.robot.subsystems.drive.Drive;
-import frc.robot.subsystems.vision.Vision;
-import frc.robot.subsystems.vision.fusion.CameraCalibrator;
-import frc.robot.subsystems.vision.fusion.CameraFrame;
+import edu.wpi.first.wpilibj2.command.Subsystem;
 import java.util.List;
+import java.util.function.Consumer;
 import org.littletonrobotics.junction.Logger;
 
 /**
- * Measures where the cameras are really mounted. See docs/vision-fusion.md for the procedure.
+ * Measures where the cameras are really mounted. See README.md for setup.
  *
  * <p>The robot spins both ways, drives two meters forward, spins both ways again, and returns,
  * recording every tag every camera sees. It needs about 3 m of clear floor ahead of it, tags in
  * view in most directions, and about 30 seconds. On finishing it applies the calibrated mounts to
- * the running code, and prints them as Java to paste into VisionConstants, where they must go to
+ * the running code, and prints them as Java to paste into your configuration, where they must go to
  * survive a restart.
  */
 public class CalibrateCameras extends Command {
@@ -50,33 +47,35 @@ public class CalibrateCameras extends Command {
   /** Fewer frames than this from a camera and its calibration is not trusted. */
   public static final int MIN_FRAMES = 60;
 
-  private final Drive drive;
-  private final Vision vision;
+  private final VisionFusion fusion;
+  private final Consumer<ChassisSpeeds> velocity;
+  private final Runnable stop;
   private final Timer timer = new Timer();
   private CameraCalibrator calibrator;
 
-  public CalibrateCameras(Drive drive, Vision vision) {
-    this.drive = drive;
-    this.vision = vision;
+  public CalibrateCameras(
+      VisionFusion fusion, Subsystem drive, Consumer<ChassisSpeeds> velocity, Runnable stop) {
+    this.fusion = fusion;
+    this.velocity = velocity;
+    this.stop = stop;
     addRequirements(drive);
   }
 
   @Override
   public void initialize() {
-    Transform3d[] nominal = new Transform3d[VisionConstants.cameraConfigs.length];
+    Transform3d[] nominal = new Transform3d[fusion.cameras.length];
     for (int i = 0; i < nominal.length; i++) {
-      nominal[i] = VisionConstants.cameraConfigs[i].robotToCamera;
+      nominal[i] = fusion.cameras[i].robotToCamera;
     }
-    calibrator =
-        new CameraCalibrator(VisionConstants.aprilTagLayout, nominal, VisionConstants.fusionConfig);
-    vision.setFrameListener(this::record);
+    calibrator = new CameraCalibrator(fusion.layout, nominal, fusion.config);
+    fusion.frameListener = this::record;
     timer.restart();
   }
 
   private void record(List<CameraFrame> frames) {
     for (CameraFrame frame : frames) {
-      drive
-          .getFusedEstimator()
+      fusion
+          .estimator()
           .sampleOdometry(frame.timestamp())
           .ifPresent(odometry -> calibrator.addSample(frame, odometry));
     }
@@ -87,12 +86,12 @@ public class CalibrateCameras extends Command {
     double t = timer.get();
     for (double[] phase : ROUTINE) {
       if (t < phase[0]) {
-        drive.runVelocity(new ChassisSpeeds(phase[1], phase[2], Math.toRadians(phase[3])));
+        velocity.accept(new ChassisSpeeds(phase[1], phase[2], Math.toRadians(phase[3])));
         return;
       }
       t -= phase[0];
     }
-    drive.stop();
+    stop.run();
   }
 
   @Override
@@ -106,18 +105,18 @@ public class CalibrateCameras extends Command {
 
   @Override
   public void end(boolean interrupted) {
-    drive.stop();
-    vision.setFrameListener(null);
+    stop.run();
+    fusion.frameListener = null;
     if (interrupted) {
       System.out.println("Camera calibration interrupted; nothing changed.");
       return;
     }
     // Where the odometry frame's origin sits on the field, from the current fused estimate.
     Pose2d odometryOrigin =
-        drive
-            .getFusedEstimator()
+        fusion
+            .estimator()
             .getPose()
-            .plus(new Transform2d(drive.getWheelOdometryPose(), new Pose2d()));
+            .plus(new Transform2d(fusion.getWheelOdometryPose(), new Pose2d()));
     CameraCalibrator.Result result = calibrator.solve(odometryOrigin);
     if (result == null) {
       System.out.println("Camera calibration failed: not enough tags were seen.");
@@ -125,11 +124,11 @@ public class CalibrateCameras extends Command {
       return;
     }
 
-    String[] names = new String[VisionConstants.cameraConfigs.length];
+    String[] names = new String[fusion.cameras.length];
     for (int i = 0; i < names.length; i++) {
-      names[i] = VisionConstants.cameraConfigs[i].cameraName;
+      names[i] = fusion.cameras[i].cameraName;
       if (result.framesUsed()[i] >= MIN_FRAMES) {
-        VisionConstants.cameraConfigs[i].robotToCamera = result.mounts()[i];
+        fusion.cameras[i].robotToCamera = result.mounts()[i];
       }
       Logger.recordOutput("Vision/Calibration/" + names[i] + "/Mount", result.mounts()[i]);
       Logger.recordOutput("Vision/Calibration/" + names[i] + "/Frames", result.framesUsed()[i]);
@@ -167,7 +166,7 @@ public class CalibrateCameras extends Command {
                     String.format(
                         "  tag %2d: %4.1f cm  (%d sightings)%n",
                         id, 100 * tag.offsetMeters(), tag.observations())));
-    report.append("Paste into VisionConstants.cameraConfigs:\n");
+    report.append("Paste into your camera configuration:\n");
     report.append(result.toJava(names));
     report.append("==============================\n");
     System.out.println(report);

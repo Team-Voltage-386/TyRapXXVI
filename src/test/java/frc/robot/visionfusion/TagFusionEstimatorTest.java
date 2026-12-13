@@ -1,4 +1,4 @@
-package frc.robot.subsystems.vision.fusion;
+package frc.robot.visionfusion;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;

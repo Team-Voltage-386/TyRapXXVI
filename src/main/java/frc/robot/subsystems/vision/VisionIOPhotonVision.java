@@ -7,6 +7,9 @@ import edu.wpi.first.math.geometry.Transform3d;
 import edu.wpi.first.wpilibj.DriverStation;
 import edu.wpi.first.wpilibj.DriverStation.Alliance;
 import frc.robot.constants.jr.VisionConstants;
+import frc.robot.visionfusion.CameraConfig;
+import frc.robot.visionfusion.FusionCameraInputs;
+import frc.robot.visionfusion.FusionCameraInputs.TagObservation;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedList;
@@ -17,24 +20,6 @@ import org.photonvision.targeting.PhotonTrackedTarget;
 
 /** IO implementation for real PhotonVision hardware. */
 public class VisionIOPhotonVision implements VisionIO {
-
-  public static class CameraConfig {
-
-    public CameraConfig(String name, Transform3d robotToCam) {
-      this.cameraName = name;
-      this.robotToCamera = robotToCam;
-    }
-
-    /**
-     * The configured name of the camera
-     */
-    public String cameraName;
-
-    /**
-     * The 3D position of the camera relative to the robot.
-     */
-    public Transform3d robotToCamera;
-  }
 
   protected final PhotonCamera camera;
 
@@ -81,24 +66,7 @@ public class VisionIOPhotonVision implements VisionIO {
     List<PoseObservation> poseObservations = new LinkedList<>();
     List<TagObservation> tagObservations = new ArrayList<>();
     for (var result : camera.getAllUnreadResults()) {
-      // Raw corners of every tag, for corner-level fusion
-      for (var target : result.getTargets()) {
-        var corners = target.getDetectedCorners();
-        if (target.getFiducialId() >= 0 && corners != null && corners.size() == 4) {
-          tagObservations.add(
-              new TagObservation(
-                  result.getTimestampSeconds(),
-                  target.getFiducialId(),
-                  corners.get(0).x,
-                  corners.get(0).y,
-                  corners.get(1).x,
-                  corners.get(1).y,
-                  corners.get(2).x,
-                  corners.get(2).y,
-                  corners.get(3).x,
-                  corners.get(3).y));
-        }
-      }
+      FusionCameraInputs.collectTags(result, tagObservations);
 
       // Update latest target observation
       List<PhotonTrackedTarget> targets = result.getTargets();

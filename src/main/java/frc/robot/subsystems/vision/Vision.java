@@ -14,16 +14,14 @@ import edu.wpi.first.wpilibj2.command.InstantCommand;
 import edu.wpi.first.wpilibj2.command.SubsystemBase;
 import frc.robot.constants.jr.VisionConstants;
 import frc.robot.subsystems.vision.VisionIO.PoseObservationType;
-import frc.robot.subsystems.vision.fusion.CameraFrame;
-import frc.robot.subsystems.vision.fusion.CameraIntrinsics;
-import frc.robot.subsystems.vision.fusion.FusionResult;
-import frc.robot.subsystems.vision.fusion.FusionSink;
 import frc.robot.util.TuningUtil;
+import frc.robot.visionfusion.CameraFrame;
+import frc.robot.visionfusion.FusionCameraInputs;
+import frc.robot.visionfusion.FusionSink;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.LinkedList;
 import java.util.List;
-import java.util.function.Consumer;
 import org.littletonrobotics.junction.Logger;
 
 public class Vision extends SubsystemBase {
@@ -43,16 +41,6 @@ public class Vision extends SubsystemBase {
 
   TuningUtil lineStdDev = new TuningUtil("Tuning/Vision/linearStdDev", 0.2);
   TuningUtil angleStdDev = new TuningUtil("Tuning/Vision/angularStdDev", 0.3);
-
-  private Consumer<List<CameraFrame>> frameListener;
-
-  /**
-   * Registers something that wants to see every raw camera frame (the calibration routine); null
-   * to remove it.
-   */
-  public void setFrameListener(Consumer<List<CameraFrame>> listener) {
-    frameListener = listener;
-  }
 
   private double legacyStdDevScale = 1.0;
 
@@ -253,60 +241,29 @@ public class Vision extends SubsystemBase {
    * frames to the estimator together.
    */
   private void fuseRawObservations() {
-    if (fusionSink == null && frameListener == null) {
+    if (fusionSink == null) {
       return;
     }
     List<CameraFrame> frames = new ArrayList<>();
     for (int cameraIndex = 0; cameraIndex < io.length; cameraIndex++) {
       var in = inputs[cameraIndex];
-      CameraIntrinsics intrinsics = CameraIntrinsics.fromArrays(in.cameraMatrix, in.distCoeffs);
-      // A camera that sees tags but reports no calibration cannot be fused: without its lens
-      // model, corner pixels mean nothing. Say so loudly; the legacy pipeline is unaffected.
-      uncalibratedAlerts[cameraIndex].set(intrinsics == null && in.tagObservations.length > 0);
-      if (intrinsics == null || in.tagObservations.length == 0) {
-        continue;
-      }
-      // Observations arrive in time order, so tags from one frame are adjacent.
-      int start = 0;
-      while (start < in.tagObservations.length) {
-        double timestamp = in.tagObservations[start].timestamp();
-        List<CameraFrame.Tag> tags = new ArrayList<>();
-        int end = start;
-        while (end < in.tagObservations.length
-            && in.tagObservations[end].timestamp() == timestamp) {
-          var o = in.tagObservations[end++];
-          tags.add(
-              new CameraFrame.Tag(
-                  o.tagId(),
-                  new double[] {o.x0(), o.y0(), o.x1(), o.y1(), o.x2(), o.y2(), o.x3(), o.y3()}));
-        }
-        // The coprocessor's own estimate for this frame is only a starting point for the solve
-        // when the robot does not yet know where it is.
-        Pose2d seed = null;
-        for (var observation : in.poseObservations) {
-          if (observation.timestamp() == timestamp) {
-            seed = observation.pose().toPose2d();
-          }
-        }
-        frames.add(
-            new CameraFrame(cameraIndex, timestamp, in.robotToCamera, intrinsics, tags, seed));
-        start = end;
-      }
+      boolean calibrated =
+          FusionCameraInputs.appendFrames(
+              cameraIndex,
+              frames,
+              in.robotToCamera,
+              in.cameraMatrix,
+              in.distCoeffs,
+              in.tagObservations,
+              time -> {
+                for (var observation : in.poseObservations) {
+                  if (observation.timestamp() == time) return observation.pose().toPose2d();
+                }
+                return null;
+              });
+      uncalibratedAlerts[cameraIndex].set(!calibrated && in.tagObservations.length > 0);
     }
-    if (frameListener != null) {
-      frameListener.accept(frames);
-    }
-    FusionResult result = fusionSink == null ? null : fusionSink.addVisionFrames(frames);
-    if (result != null) {
-      Logger.recordOutput("Vision/Fusion/Status", result.status().toString());
-      Logger.recordOutput("Vision/Fusion/TagCount", result.tagCount());
-      Logger.recordOutput("Vision/Fusion/CameraCount", result.cameraCount());
-      Logger.recordOutput("Vision/Fusion/Chi2PerDof", result.chi2PerDof());
-      Logger.recordOutput("Vision/Fusion/ReprojectionRmsPx", result.reprojectionRmsPx());
-      Logger.recordOutput("Vision/Fusion/PositionSigmaMeters", result.positionSigmaMeters());
-      Logger.recordOutput(
-          "Vision/Fusion/HeadingSigmaDeg", Math.toDegrees(result.headingSigmaRad()));
-    }
+    fusionSink.addVisionFrames(frames);
   }
 
   /**

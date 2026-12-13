@@ -3,6 +3,7 @@ package frc.robot.subsystems.vision;
 import edu.wpi.first.math.geometry.Pose3d;
 import edu.wpi.first.math.geometry.Rotation2d;
 import edu.wpi.first.math.geometry.Transform3d;
+import frc.robot.visionfusion.FusionCameraInputs.TagObservation;
 import org.littletonrobotics.junction.AutoLog;
 
 public interface VisionIO {
@@ -45,22 +46,6 @@ public interface VisionIO {
       boolean useCamera,
       boolean favorHubTags,
       PoseObservationType type) {}
-
-  /**
-   * One tag in one frame: its four corners in pixels, in PhotonVision's detected-corner order
-   * (looking at the tag: bottom-left, bottom-right, top-right, top-left).
-   */
-  record TagObservation(
-      double timestamp,
-      int tagId,
-      double x0,
-      double y0,
-      double x1,
-      double y1,
-      double x2,
-      double y2,
-      double x3,
-      double y3) {}
 
   enum PoseObservationType {
     MEGATAG_1,

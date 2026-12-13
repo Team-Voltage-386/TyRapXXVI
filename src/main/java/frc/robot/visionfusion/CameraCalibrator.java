@@ -1,4 +1,4 @@
-package frc.robot.subsystems.vision.fusion;
+package frc.robot.visionfusion;
 
 import edu.wpi.first.apriltag.AprilTag;
 import edu.wpi.first.apriltag.AprilTagFieldLayout;
@@ -97,7 +97,7 @@ public class CameraCalibrator {
       double wheelScaleError,
       Map<Integer, TagReport> tags) {
 
-    /** Java source for the calibrated mounts, ready to paste into VisionConstants. */
+    /** Java source for the calibrated mounts, ready to paste into the camera configuration. */
     public String toJava(String[] cameraNames) {
       StringBuilder out = new StringBuilder();
       for (int i = 0; i < mounts.length; i++) {

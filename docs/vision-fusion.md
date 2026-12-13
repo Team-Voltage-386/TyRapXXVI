@@ -1,5 +1,10 @@
 # Multi-camera AprilTag fusion
 
+**Porting to another robot?** Run `./gradlew exportVisionFusion` to compile the package
+independently and create `build/distributions/visionfusion.zip`. Extract it at the new project
+root and follow the [AdvantageKit wiring guide](../src/main/java/frc/robot/visionfusion/README.md).
+The dual-estimator setup below is specific to this robot.
+
 This branch adds a second way of turning AprilTag detections into a robot pose, built to stop the
 pose from thrashing when cameras or the field are not quite where the code thinks they are.
 The old pipeline is still there and still runs; one constant chooses which pose the robot drives on.
@@ -73,7 +78,7 @@ Three things go wrong.
 
 ## What the new estimator does differently
 
-`TagFusionEstimator` (in `subsystems/vision/fusion`) fuses at the measurement level: its inputs
+`TagFusionEstimator` (in `visionfusion`) fuses at the measurement level: its inputs
 are the pixel positions of tag corners, not poses. Every corner from every camera is one
 measurement of a single shared state, solved together.
 
@@ -239,13 +244,13 @@ Simulator caveats that affect how far to trust the numbers:
 
 | File | What |
 |---|---|
-| `subsystems/vision/fusion/TagFusionEstimator.java` | The estimator |
-| `subsystems/vision/fusion/FusionConfig.java` | Its noise model |
-| `subsystems/vision/fusion/CameraCalibrator.java` | The calibration solve |
-| `commands/CalibrateCameras.java` | The calibration routine |
+| `visionfusion/TagFusionEstimator.java` | The estimator |
+| `visionfusion/FusionConfig.java` | Its noise model |
+| `visionfusion/CameraCalibrator.java` | The calibration solve |
+| `visionfusion/CalibrateCameras.java` | The calibration routine |
 | `subsystems/vision/Vision.java` | Feeds raw corners to the estimator; priority-tag API |
 | `subsystems/vision/VisionIO*.java` | Corners and lens calibration are now logged inputs |
 | `subsystems/drive/Drive.java` | Owns both estimators; `getPose()` chooses |
-| `subsystems/vision/TagCameraSim.java` | Simulated cameras with mounting and field errors |
+| `visionfusion/TagCameraSim.java` | Simulated cameras with mounting and field errors |
 | `src/test/.../visionsim/` | The benchmark |
-| `src/test/.../vision/fusion/` | Unit tests (`./gradlew test`) |
+| `src/test/.../visionfusion/` | Unit tests (`./gradlew test`) |

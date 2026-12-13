@@ -1,4 +1,4 @@
-package frc.robot.subsystems.vision.fusion;
+package frc.robot.visionfusion;
 
 /**
  * Noise model and thresholds for {@link TagFusionEstimator}.

@@ -5,8 +5,8 @@ import edu.wpi.first.apriltag.AprilTagFields;
 import edu.wpi.first.math.geometry.Rotation3d;
 import edu.wpi.first.math.geometry.Transform3d;
 import edu.wpi.first.math.util.Units;
-import frc.robot.subsystems.vision.VisionIOPhotonVision.CameraConfig;
-import frc.robot.subsystems.vision.fusion.FusionConfig;
+import frc.robot.visionfusion.CameraConfig;
+import frc.robot.visionfusion.FusionConfig;
 
 public final class VisionConstants {
 
